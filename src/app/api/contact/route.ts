@@ -2,6 +2,13 @@
 import { NextResponse } from 'next/server';
 import { Resend } from 'resend';
 import * as z from "zod";
+import { checkBotId } from 'botid/server';
+import {
+  HONEYPOT_FIELD,
+  MIN_FILL_TIME_MS,
+  MAX_FILL_TIME_MS,
+  escapeHtml,
+} from '@/lib/contact-antispam';
 
 // 1. Define el esquema de validación (debe coincidir con el del frontend)
 const formSchema = z.object({
@@ -13,7 +20,16 @@ const formSchema = z.object({
   privacyAccepted: z.literal(true, {
     errorMap: () => ({ message: "Debes aceptar el Aviso de Privacidad." }),
   }),
+  // Anti-spam: campo trampa (debe venir vacío) y momento en que se abrió el formulario.
+  [HONEYPOT_FIELD]: z.string().max(200).optional(),
+  startedAt: z.number().int().positive().optional(),
 });
+
+// Respuesta "exitosa" falsa para bots: no les damos pistas de que fueron detectados.
+function fakeSuccess(reason: string) {
+  console.warn(`Envío de contacto descartado (${reason}).`);
+  return NextResponse.json({ message: '¡Mensaje enviado con éxito!' }, { status: 200 });
+}
 
 // 2. Inicializa Resend con tu API key desde las variables de entorno
 const resendApiKey = process.env.RESEND_API_KEY;
@@ -40,6 +56,13 @@ export async function POST(request: Request) {
     return NextResponse.json({ message: 'Error de configuración del servidor: Email de contacto o remitente faltante.' }, { status: 500 });
   }
 
+  // 0. BotID: verifica que el envío venga de un navegador real que cargó el sitio.
+  const { isBot } = await checkBotId();
+  if (isBot) {
+    console.warn('Envío de contacto bloqueado por BotID.');
+    return NextResponse.json({ message: 'No pudimos verificar tu solicitud.' }, { status: 403 });
+  }
+
   try {
     const body = await request.json();
 
@@ -57,16 +80,34 @@ export async function POST(request: Request) {
       );
     }
 
-    const { name, email, phone, message } = validationResult.data;
+    const data = validationResult.data;
+
+    // 4.1 Honeypot: si el campo oculto trae algo, es un bot.
+    if (data[HONEYPOT_FIELD]) {
+      return fakeSuccess('honeypot');
+    }
+
+    // 4.2 Tiempo de llenado: un humano tarda más de unos segundos.
+    const elapsed = data.startedAt ? Date.now() - data.startedAt : -1;
+    if (elapsed < MIN_FILL_TIME_MS || elapsed > MAX_FILL_TIME_MS) {
+      return fakeSuccess(`tiempo de llenado inválido: ${elapsed} ms`);
+    }
+
+    // 4.3 Escapa todo lo que viene del usuario antes de meterlo al HTML del correo.
+    const name = escapeHtml(data.name.trim());
+    const email = data.email.trim();
+    const safeEmail = escapeHtml(email);
+    const phone = data.phone ? escapeHtml(data.phone.trim()) : '';
+    const message = escapeHtml(data.message.trim());
 
     // 5. Prepara el contenido del email
-    const subject = `Nuevo Mensaje de Contacto de: ${name}`;
+    const subject = `Nuevo Mensaje de Contacto de: ${data.name.trim().replace(/[\r\n]+/g, ' ')}`;
     const emailHtmlContent = `
       <html>
         <body style="font-family: Arial, sans-serif; line-height: 1.6;">
           <h2 style="color: #003F5F;">Nuevo Mensaje de Contacto desde el Sitio Web</h2>
           <p><strong>Nombre:</strong> ${name}</p>
-          <p><strong>Correo Electrónico:</strong> <a href="mailto:${email}">${email}</a></p>
+          <p><strong>Correo Electrónico:</strong> <a href="mailto:${safeEmail}">${safeEmail}</a></p>
           ${phone ? `<p><strong>Teléfono:</strong> ${phone}</p>` : ''}
           <p><strong>Aviso de Privacidad:</strong> aceptado por el usuario al enviar el formulario.</p>
           <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;">
@@ -82,7 +123,7 @@ export async function POST(request: Request) {
     `;
 
     // 6. Envía el email usando Resend
-    const { data, error: sendError } = await resend.emails.send({
+    const { data: sendData, error: sendError } = await resend.emails.send({
       from: fromEmail,       // Ej: 'Bridge Capital Web <contacto@tudominioverificado.com>'
       to: [toEmail],         // Ej: 'tuCorreoReceptor@tuempresa.com'
       subject: subject,
@@ -95,8 +136,8 @@ export async function POST(request: Request) {
       return NextResponse.json({ message: 'Error al enviar el mensaje.', errorDetail: sendError.message }, { status: 500 });
     }
 
-    console.log('Email enviado exitosamente:', data);
-    return NextResponse.json({ message: '¡Mensaje enviado con éxito!', emailId: data?.id }, { status: 200 });
+    console.log('Email enviado exitosamente:', sendData);
+    return NextResponse.json({ message: '¡Mensaje enviado con éxito!', emailId: sendData?.id }, { status: 200 });
 
   } catch (error: unknown) {
     console.error('Error en la API Route /api/contact:', error);

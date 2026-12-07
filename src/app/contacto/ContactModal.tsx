@@ -1,6 +1,7 @@
 "use client"; // Necesario para la interactividad del formulario y el modal
 
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
+import { HONEYPOT_FIELD } from "@/lib/contact-antispam";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -39,6 +40,10 @@ const ContactForm = ({ onSuccess }: { onSuccess: () => void }) => {
     message: "",
     privacyAccepted: "",
   });
+
+  // Anti-spam: momento en que se abrió el formulario y campo trampa.
+  const startedAtRef = useRef<number>(Date.now());
+  const honeypotRef = useRef<HTMLInputElement>(null);
 
   // Estado para el proceso de envío
   const [status, setStatus] = useState("idle"); // 'idle' | 'sending' | 'success' | 'error'
@@ -103,13 +108,17 @@ const ContactForm = ({ onSuccess }: { onSuccess: () => void }) => {
 
       try {
         // 1. Enviamos una solicitud POST a nuestra API Route
-        const response = await fetch("../../api/contact", {
+        const response = await fetch("/api/contact", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
           },
           // 2. Convertimos los datos del formulario a formato JSON
-          body: JSON.stringify(formData),
+          body: JSON.stringify({
+            ...formData,
+            [HONEYPOT_FIELD]: honeypotRef.current?.value ?? "",
+            startedAt: startedAtRef.current,
+          }),
         });
 
         // 3. Si el servidor responde con un error, lo manejamos
@@ -156,7 +165,22 @@ const ContactForm = ({ onSuccess }: { onSuccess: () => void }) => {
 
   return (
     // 'noValidate' deshabilita los popups de validación del navegador
-    <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+    <form onSubmit={handleSubmit} className="space-y-4 relative" noValidate>
+      {/* Campo trampa anti-bots: invisible para personas y lectores de pantalla */}
+      <div
+        aria-hidden="true"
+        style={{ position: "absolute", left: "-10000px", width: 1, height: 1, overflow: "hidden" }}>
+        <label htmlFor="modal-website">No llenes este campo</label>
+        <input
+          ref={honeypotRef}
+          id="modal-website"
+          name={HONEYPOT_FIELD}
+          type="text"
+          tabIndex={-1}
+          autoComplete="off"
+          defaultValue=""
+        />
+      </div>
       <div>
         <label htmlFor="name" className={visibleLabelClass}>
           Nombre completo
