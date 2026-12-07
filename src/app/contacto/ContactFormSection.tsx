@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
+import { HONEYPOT_FIELD } from "@/lib/contact-antispam";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 import * as z from "zod";
@@ -51,6 +52,9 @@ const ContactFormSection = () => {
     message: string;
   } | null>(null);
   const [activeField, setActiveField] = useState<string | null>(null);
+  // Anti-spam: momento en que se mostró el formulario y campo trampa.
+  const startedAtRef = useRef<number>(Date.now());
+  const honeypotRef = useRef<HTMLInputElement>(null);
 
   const form = useForm<FormValues>({
     resolver: zodResolver(formSchema),
@@ -70,7 +74,11 @@ const ContactFormSection = () => {
       const response = await fetch("/api/contact", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(values),
+        body: JSON.stringify({
+          ...values,
+          [HONEYPOT_FIELD]: honeypotRef.current?.value ?? "",
+          startedAt: startedAtRef.current,
+        }),
       });
       if (response.ok) {
         setSubmitStatus({
@@ -79,6 +87,7 @@ const ContactFormSection = () => {
             "¡Mensaje enviado con éxito! Nos pondremos en contacto pronto.",
         });
         form.reset();
+        startedAtRef.current = Date.now();
       } else {
         const errorData = await response.json();
         throw new Error(
@@ -142,6 +151,21 @@ const ContactFormSection = () => {
           <form
             onSubmit={form.handleSubmit(onSubmit)}
             className="space-y-10 max-w-2xl mx-auto">
+            {/* Campo trampa anti-bots: invisible para personas y lectores de pantalla */}
+            <div
+              aria-hidden="true"
+              style={{ position: "absolute", left: "-10000px", width: 1, height: 1, overflow: "hidden" }}>
+              <label htmlFor="contact-website">No llenes este campo</label>
+              <input
+                ref={honeypotRef}
+                id="contact-website"
+                name={HONEYPOT_FIELD}
+                type="text"
+                tabIndex={-1}
+                autoComplete="off"
+                defaultValue=""
+              />
+            </div>
             <FormField
               control={form.control}
               name="name"
