@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useRef, useState } from "react";
-import { HONEYPOT_FIELD } from "@/lib/contact-antispam";
+import { FORM_TOKEN_FIELD, HONEYPOT_FIELD } from "@/lib/contact-antispam";
+import { useContactFormToken } from "@/lib/use-contact-form-token";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 import * as z from "zod";
@@ -52,8 +53,8 @@ const ContactFormSection = () => {
     message: string;
   } | null>(null);
   const [activeField, setActiveField] = useState<string | null>(null);
-  // Anti-spam: momento en que se mostró el formulario y campo trampa.
-  const startedAtRef = useRef<number>(Date.now());
+  // Anti-spam: token firmado por el servidor y campo trampa.
+  const { getToken, refresh: refreshToken } = useContactFormToken();
   const honeypotRef = useRef<HTMLInputElement>(null);
 
   const form = useForm<FormValues>({
@@ -71,13 +72,21 @@ const ContactFormSection = () => {
     setIsSubmitting(true);
     setSubmitStatus(null);
     try {
+      let formToken: string;
+      try {
+        formToken = await getToken();
+      } catch {
+        throw new Error(
+          "No pudimos preparar el formulario. Revisa tu conexión e intenta de nuevo."
+        );
+      }
       const response = await fetch("/api/contact", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...values,
           [HONEYPOT_FIELD]: honeypotRef.current?.value ?? "",
-          startedAt: startedAtRef.current,
+          [FORM_TOKEN_FIELD]: formToken,
         }),
       });
       if (response.ok) {
@@ -87,7 +96,7 @@ const ContactFormSection = () => {
             "¡Mensaje enviado con éxito! Nos pondremos en contacto pronto.",
         });
         form.reset();
-        startedAtRef.current = Date.now();
+        refreshToken();
       } else {
         const errorData = await response.json();
         throw new Error(
@@ -155,10 +164,10 @@ const ContactFormSection = () => {
             <div
               aria-hidden="true"
               style={{ position: "absolute", left: "-10000px", width: 1, height: 1, overflow: "hidden" }}>
-              <label htmlFor="contact-website">No llenes este campo</label>
+              <label htmlFor="contact-hp">No llenes este campo</label>
               <input
                 ref={honeypotRef}
-                id="contact-website"
+                id="contact-hp"
                 name={HONEYPOT_FIELD}
                 type="text"
                 tabIndex={-1}

@@ -1,7 +1,8 @@
 "use client"; // Necesario para la interactividad del formulario y el modal
 
 import React, { useRef, useState } from "react";
-import { HONEYPOT_FIELD } from "@/lib/contact-antispam";
+import { FORM_TOKEN_FIELD, HONEYPOT_FIELD } from "@/lib/contact-antispam";
+import { useContactFormToken } from "@/lib/use-contact-form-token";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -41,8 +42,8 @@ const ContactForm = ({ onSuccess }: { onSuccess: () => void }) => {
     privacyAccepted: "",
   });
 
-  // Anti-spam: momento en que se abrió el formulario y campo trampa.
-  const startedAtRef = useRef<number>(Date.now());
+  // Anti-spam: token firmado por el servidor y campo trampa.
+  const { getToken } = useContactFormToken();
   const honeypotRef = useRef<HTMLInputElement>(null);
 
   // Estado para el proceso de envío
@@ -107,6 +108,9 @@ const ContactForm = ({ onSuccess }: { onSuccess: () => void }) => {
       // console.log("Formulario válido, enviando al backend...", formData);
 
       try {
+        // 0. Token firmado por el servidor (anti-spam)
+        const formToken = await getToken();
+
         // 1. Enviamos una solicitud POST a nuestra API Route
         const response = await fetch("/api/contact", {
           method: "POST",
@@ -117,7 +121,7 @@ const ContactForm = ({ onSuccess }: { onSuccess: () => void }) => {
           body: JSON.stringify({
             ...formData,
             [HONEYPOT_FIELD]: honeypotRef.current?.value ?? "",
-            startedAt: startedAtRef.current,
+            [FORM_TOKEN_FIELD]: formToken,
           }),
         });
 
@@ -170,10 +174,10 @@ const ContactForm = ({ onSuccess }: { onSuccess: () => void }) => {
       <div
         aria-hidden="true"
         style={{ position: "absolute", left: "-10000px", width: 1, height: 1, overflow: "hidden" }}>
-        <label htmlFor="modal-website">No llenes este campo</label>
+        <label htmlFor="modal-hp">No llenes este campo</label>
         <input
           ref={honeypotRef}
-          id="modal-website"
+          id="modal-hp"
           name={HONEYPOT_FIELD}
           type="text"
           tabIndex={-1}
