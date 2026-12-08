@@ -5,10 +5,10 @@ import * as z from "zod";
 import { checkBotId } from 'botid/server';
 import {
   HONEYPOT_FIELD,
-  MIN_FILL_TIME_MS,
-  MAX_FILL_TIME_MS,
+  FORM_TOKEN_FIELD,
   escapeHtml,
 } from '@/lib/contact-antispam';
+import { verifyFormToken } from '@/lib/contact-token';
 
 // 1. Define el esquema de validación (debe coincidir con el del frontend)
 const formSchema = z.object({
@@ -20,14 +20,16 @@ const formSchema = z.object({
   privacyAccepted: z.literal(true, {
     errorMap: () => ({ message: "Debes aceptar el Aviso de Privacidad." }),
   }),
-  // Anti-spam: campo trampa (debe venir vacío) y momento en que se abrió el formulario.
+  // Anti-spam: campo trampa (debe venir vacío) y token firmado por el servidor
+  // con el momento en que se abrió el formulario.
   [HONEYPOT_FIELD]: z.string().max(200).optional(),
-  startedAt: z.number().int().positive().optional(),
+  [FORM_TOKEN_FIELD]: z.string().max(200).optional(),
 });
 
 // Respuesta "exitosa" falsa para bots: no les damos pistas de que fueron detectados.
+// El prefijo [contacto:descartado] permite filtrar estos casos en los logs de Vercel.
 function fakeSuccess(reason: string) {
-  console.warn(`Envío de contacto descartado (${reason}).`);
+  console.warn(`[contacto:descartado] ${reason}`);
   return NextResponse.json({ message: '¡Mensaje enviado con éxito!' }, { status: 200 });
 }
 
@@ -59,7 +61,7 @@ export async function POST(request: Request) {
   // 0. BotID: verifica que el envío venga de un navegador real que cargó el sitio.
   const { isBot } = await checkBotId();
   if (isBot) {
-    console.warn('Envío de contacto bloqueado por BotID.');
+    console.warn('[contacto:bloqueado] BotID');
     return NextResponse.json({ message: 'No pudimos verificar tu solicitud.' }, { status: 403 });
   }
 
@@ -87,10 +89,10 @@ export async function POST(request: Request) {
       return fakeSuccess('honeypot');
     }
 
-    // 4.2 Tiempo de llenado: un humano tarda más de unos segundos.
-    const elapsed = data.startedAt ? Date.now() - data.startedAt : -1;
-    if (elapsed < MIN_FILL_TIME_MS || elapsed > MAX_FILL_TIME_MS) {
-      return fakeSuccess(`tiempo de llenado inválido: ${elapsed} ms`);
+    // 4.2 Token firmado: valida la firma y el tiempo de llenado (entre 3 s y 2 h).
+    const tokenCheck = verifyFormToken(data[FORM_TOKEN_FIELD]);
+    if (!tokenCheck.ok) {
+      return fakeSuccess(tokenCheck.reason);
     }
 
     // 4.3 Escapa todo lo que viene del usuario antes de meterlo al HTML del correo.
@@ -133,16 +135,15 @@ export async function POST(request: Request) {
 
     if (sendError) {
       console.error('Error al enviar email con Resend:', sendError);
-      return NextResponse.json({ message: 'Error al enviar el mensaje.', errorDetail: sendError.message }, { status: 500 });
+      return NextResponse.json({ message: 'Error al enviar el mensaje.' }, { status: 500 });
     }
 
-    console.log('Email enviado exitosamente:', sendData);
-    return NextResponse.json({ message: '¡Mensaje enviado con éxito!', emailId: sendData?.id }, { status: 200 });
+    console.log('[contacto:enviado]', sendData?.id);
+    return NextResponse.json({ message: '¡Mensaje enviado con éxito!' }, { status: 200 });
 
   } catch (error: unknown) {
+    // El detalle se queda en los logs; al cliente no se le exponen errores internos.
     console.error('Error en la API Route /api/contact:', error);
-    // Evita exponer detalles internos del error al cliente en producción
-    const errorMessage = error instanceof Error ? error.message : 'Error desconocido.';
-    return NextResponse.json({ message: 'Error interno del servidor.', errorDetail: errorMessage }, { status: 500 });
+    return NextResponse.json({ message: 'Error interno del servidor.' }, { status: 500 });
   }
 }
